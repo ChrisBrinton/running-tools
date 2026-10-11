@@ -98,7 +98,6 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "68801ECE2ECBD54100A57696"
             BuildableName = "PaceRunner Watch App.app"
-            BlueprintName = "PaceRunner Watch App"
             ReferencedContainer = "container:PaceRunner.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
@@ -115,7 +114,6 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "68801ECE2ECBD54100A57696"
             BuildableName = "PaceRunner Watch App.app"
-            BlueprintName = "PaceRunner Watch App"
             ReferencedContainer = "container:PaceRunner.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>

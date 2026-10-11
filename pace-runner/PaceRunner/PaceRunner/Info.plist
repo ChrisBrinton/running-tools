@@ -2,15 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>PaceRunnerServerURL</key>
+	<string>https://pacerunner.brintontech.com</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
 		<string>location</string>
 	</array>
-	<!-- Build-baked URL of the PaceRunner Cloud Service. Users don't
-	     configure this; they just register and connect. Override in
-	     debug builds via a custom build configuration if needed. -->
-	<key>PaceRunnerServerURL</key>
-	<string>https://pacerunner.brintontech.com</string>
 </dict>
 </plist>

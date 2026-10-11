@@ -459,6 +459,7 @@ public final class WorkoutManager: NSObject, WorkoutManagerProtocol {
                 interval: settings.emphasisBeatInterval,
                 audioBeatsEnabled: settings.audioBeatsEnabled
             )
+            audioEngine.setVoiceAlertsEnabled(settings.voiceAlertsEnabled)
             // Begin neutral: the opening beats demonstrate footfall rhythm, they
             // do not direct pace. handlePaceUpdate lifts this once the shortest
             // window has filled — but no pace update has arrived yet, so the
@@ -1374,6 +1375,11 @@ public final class WorkoutManager: NSObject, WorkoutManagerProtocol {
         handleGracePeriod(state: &state, pace: pace)
 
         let settings = settingsProvider()
+
+        // Re-applied every update, not just at start: the toggle can be changed
+        // mid-run — on the watch or synced from the phone — and must take effect
+        // without restarting the workout.
+        audioEngine.setVoiceAlertsEnabled(settings.voiceAlertsEnabled)
 
         logPaceWindowsIfDue(state: state, settings: settings)
 

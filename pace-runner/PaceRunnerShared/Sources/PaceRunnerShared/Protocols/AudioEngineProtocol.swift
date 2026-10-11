@@ -93,6 +93,11 @@ public protocol AudioEngineProtocol: AnyObject {
     /// Plays 3 debug sounds at startup to confirm audio is working
     func playDebugSoundsStartup()
 
+    /// Enables or disables all spoken output. Disabling clears any queued
+    /// announcement and stops mid-utterance.
+    /// - Parameter enabled: false to silence every voice path.
+    func setVoiceAlertsEnabled(_ enabled: Bool)
+
     /// Whether voice synthesis is currently speaking
     var isSpeaking: Bool { get }
 

@@ -76,6 +76,12 @@ public class AudioEngine: AudioEngineProtocol {
     /// the same.
     private var emphasisBeatsSuppressed: Bool = false
 
+    /// Master switch for ALL speech. Gated here rather than at the call sites so
+    /// no speech path can bypass it: the setting existed and synced for builds
+    /// but was never read, because each of the five call sites had to remember
+    /// to check it and none did.
+    private var voiceAlertsEnabled: Bool = true
+
     // Voice alert throttling
     private var lastAlertTime: Date?
     private let alertThrottleInterval: TimeInterval = 30.0 // seconds
@@ -723,6 +729,35 @@ public class AudioEngine: AudioEngineProtocol {
         stateLock.unlock()
     }
 
+    /// Enables or disables all spoken output.
+    ///
+    /// Disabling also drops anything already queued and stops mid-utterance, so
+    /// turning the switch off during a run takes effect immediately rather than
+    /// after the current announcement finishes.
+    public func setVoiceAlertsEnabled(_ enabled: Bool) {
+        stateLock.lock()
+        let changed = voiceAlertsEnabled != enabled
+        voiceAlertsEnabled = enabled
+        if !enabled {
+            pendingImportantAlerts.removeAll()
+            isProcessingImportantAlert = false
+        }
+        stateLock.unlock()
+
+        if !enabled {
+            speechSynthesizer?.stopSpeaking(at: .immediate)
+        }
+        if changed {
+            print("AudioEngine.setVoiceAlertsEnabled: \(enabled)")
+        }
+    }
+
+    private var isVoiceEnabled: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return voiceAlertsEnabled
+    }
+
     // MARK: - Tempo Beats
 
     public func startTempoBeats(bpm: Int) throws {
@@ -939,6 +974,8 @@ public class AudioEngine: AudioEngineProtocol {
     // MARK: - Voice Alerts
 
     public func playVoiceAlert(_ message: String) {
+        guard isVoiceEnabled else { return }
+
         let synthesizer: AVSpeechSynthesizer
         if let existing = speechSynthesizer {
             synthesizer = existing
@@ -965,6 +1002,9 @@ public class AudioEngine: AudioEngineProtocol {
     }
 
     public func playImportantAlert(_ message: String) {
+        // "Important" bypasses the throttle, not the master switch.
+        guard isVoiceEnabled else { return }
+
         pendingImportantAlerts.append(message)
         processImportantAlertQueue()
     }
