@@ -11,7 +11,7 @@ import AVFoundation
 /// - ±5ms timing: Sample-accurate generation in render callback
 /// - Battery efficiency: Minimal CPU in audio callback
 /// - Background playback: .playback category for screen-off operation
-public class AudioEngine: AudioEngineProtocol {
+public class AudioEngine: NSObject, AudioEngineProtocol {
 
     // MARK: - Properties
 
@@ -86,9 +86,21 @@ public class AudioEngine: AudioEngineProtocol {
     private var lastAlertTime: Date?
     private let alertThrottleInterval: TimeInterval = 30.0 // seconds
 
-    // Important alert queue
-    private var pendingImportantAlerts: [String] = []
+    // Important alert queue. Each entry carries an optional completion invoked
+    // when that announcement has actually finished speaking.
+    private var pendingImportantAlerts: [(message: String, completion: (() -> Void)?)] = []
     private var isProcessingImportantAlert = false
+
+    /// The utterance currently being spoken from the important queue, and its
+    /// completion. Identity-matched in the delegate callbacks so a stale
+    /// callback for a previous utterance cannot fire the wrong completion.
+    private var currentImportantUtterance: AVSpeechUtterance?
+    private var currentImportantCompletion: (() -> Void)?
+
+    /// Backstop for a completion that never arrives — a wedged synthesizer, or a
+    /// route change that swallows the delegate callback. Long enough that real
+    /// speech always wins; short enough that nothing waits on it forever.
+    private static let speechCompletionWatchdogSeconds: TimeInterval = 30
 
     // Dependency providers
     private let engineProvider: () -> AVAudioEngine
@@ -137,6 +149,7 @@ public class AudioEngine: AudioEngineProtocol {
         self.speechProvider = speechProvider
         self.session = session
         self.dateProvider = dateProvider
+        super.init()
     }
 
     // MARK: - Sound Profile Configuration
@@ -738,14 +751,23 @@ public class AudioEngine: AudioEngineProtocol {
         stateLock.lock()
         let changed = voiceAlertsEnabled != enabled
         voiceAlertsEnabled = enabled
+        var orphaned: [(() -> Void)?] = []
         if !enabled {
+            orphaned = pendingImportantAlerts.map { $0.completion }
+            orphaned.append(currentImportantCompletion)
             pendingImportantAlerts.removeAll()
+            currentImportantUtterance = nil
+            currentImportantCompletion = nil
             isProcessingImportantAlert = false
         }
         stateLock.unlock()
 
         if !enabled {
             speechSynthesizer?.stopSpeaking(at: .immediate)
+            // Discarding a queued announcement must still release whoever was
+            // waiting on it, or turning voice off mid-run would leave an
+            // auto-ending workout hanging.
+            for completion in orphaned { completion?() }
         }
         if changed {
             print("AudioEngine.setVoiceAlertsEnabled: \(enabled)")
@@ -976,14 +998,7 @@ public class AudioEngine: AudioEngineProtocol {
     public func playVoiceAlert(_ message: String) {
         guard isVoiceEnabled else { return }
 
-        let synthesizer: AVSpeechSynthesizer
-        if let existing = speechSynthesizer {
-            synthesizer = existing
-        } else {
-            let created = speechProvider()
-            speechSynthesizer = created
-            synthesizer = created
-        }
+        let synthesizer = activeSynthesizer()
 
         // Throttle alerts
         if let lastTime = lastAlertTime,
@@ -1001,11 +1016,39 @@ public class AudioEngine: AudioEngineProtocol {
         synthesizer.speak(utterance)
     }
 
-    public func playImportantAlert(_ message: String) {
+    public func playImportantAlert(_ message: String, completion: (() -> Void)? = nil) {
         // "Important" bypasses the throttle, not the master switch.
-        guard isVoiceEnabled else { return }
+        guard isVoiceEnabled else {
+            // Nothing will be spoken, so a caller waiting on this announcement
+            // must not be stranded — notably the auto-end path, which would
+            // otherwise never finish the workout when voice alerts are off.
+            completion?()
+            return
+        }
 
-        pendingImportantAlerts.append(message)
+        stateLock.lock()
+        pendingImportantAlerts.append((message, completion))
+        stateLock.unlock()
+
+        processImportantAlertQueue()
+    }
+
+    /// Invoked when an important announcement finishes, is cancelled, or the
+    /// watchdog fires. Identity-guarded and idempotent: the delegate and the
+    /// watchdog may both arrive, and only the first does anything.
+    func handleImportantSpeechEnded(_ utterance: AVSpeechUtterance) {
+        stateLock.lock()
+        guard let current = currentImportantUtterance, current === utterance else {
+            stateLock.unlock()
+            return
+        }
+        let completion = currentImportantCompletion
+        currentImportantUtterance = nil
+        currentImportantCompletion = nil
+        isProcessingImportantAlert = false
+        stateLock.unlock()
+
+        completion?()
         processImportantAlertQueue()
     }
 
@@ -1023,28 +1066,41 @@ public class AudioEngine: AudioEngineProtocol {
         }
 
         isProcessingImportantAlert = true
-        let message = pendingImportantAlerts.removeFirst()
+        let entry = pendingImportantAlerts.removeFirst()
 
-        let synthesizer: AVSpeechSynthesizer
-        if let existing = speechSynthesizer {
-            synthesizer = existing
-        } else {
-            let created = speechProvider()
-            speechSynthesizer = created
-            synthesizer = created
-        }
+        let synthesizer = activeSynthesizer()
 
-        let utterance = AVSpeechUtterance(string: message)
+        let utterance = AVSpeechUtterance(string: entry.message)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.1
         utterance.volume = masterVolume
         utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
 
+        stateLock.lock()
+        currentImportantUtterance = utterance
+        currentImportantCompletion = entry.completion
+        stateLock.unlock()
+
         synthesizer.speak(utterance)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-            self?.isProcessingImportantAlert = false
-            self?.processImportantAlertQueue()
+        // Completion now comes from the synthesizer delegate rather than a fixed
+        // timer. The old 2.0s guess was shorter than the announcements it was
+        // meant to cover, which is what truncated the end-of-workout message.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.speechCompletionWatchdogSeconds) { [weak self] in
+            self?.handleImportantSpeechEnded(utterance)
         }
+    }
+
+    /// Returns the synthesizer, creating it on first use and installing self as
+    /// its delegate so finish/cancel callbacks arrive.
+    private func activeSynthesizer() -> AVSpeechSynthesizer {
+        if let existing = speechSynthesizer {
+            if existing.delegate == nil { existing.delegate = self }
+            return existing
+        }
+        let created = speechProvider()
+        created.delegate = self
+        speechSynthesizer = created
+        return created
     }
 
     // MARK: - Errors
@@ -1066,5 +1122,26 @@ public class AudioEngine: AudioEngineProtocol {
     public func setTestState(bpm: Int, playing: Bool) {
         currentBPM = bpm
         isPlaying = playing
+    }
+}
+
+// MARK: - AVSpeechSynthesizerDelegate
+
+extension AudioEngine: AVSpeechSynthesizerDelegate {
+    public func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        didFinish utterance: AVSpeechUtterance
+    ) {
+        handleImportantSpeechEnded(utterance)
+    }
+
+    /// Cancellation counts as ended. `setVoiceAlertsEnabled(false)` and the
+    /// audio-interruption path both stop speech mid-utterance, and a caller
+    /// waiting on the announcement still has to be released.
+    public func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        didCancel utterance: AVSpeechUtterance
+    ) {
+        handleImportantSpeechEnded(utterance)
     }
 }

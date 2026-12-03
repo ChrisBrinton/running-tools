@@ -101,12 +101,25 @@ public protocol AudioEngineProtocol: AnyObject {
     /// Whether voice synthesis is currently speaking
     var isSpeaking: Bool { get }
 
-    /// Play an important voice alert that bypasses throttling
-    /// Used for mile markers and workout completion announcements
-    /// Will queue if speech is already playing
-    /// - Parameter message: Text to speak
-    func playImportantAlert(_ message: String)
+    /// Play an important voice alert that bypasses throttling.
+    /// Used for mile markers and workout completion announcements.
+    /// Will queue if speech is already playing.
+    /// - Parameters:
+    ///   - message: Text to speak.
+    ///   - completion: Invoked once the announcement has finished speaking, was
+    ///     cancelled, or could not be spoken at all (voice alerts off). Always
+    ///     called exactly once, so a caller may safely gate work on it — the
+    ///     auto-end path waits on it before ending the workout.
+    func playImportantAlert(_ message: String, completion: (() -> Void)?)
 
     /// Cleanup audio resources
     func teardown()
+}
+
+public extension AudioEngineProtocol {
+    /// Fire-and-forget convenience for callers that do not need to know when the
+    /// announcement finishes.
+    func playImportantAlert(_ message: String) {
+        playImportantAlert(message, completion: nil)
+    }
 }

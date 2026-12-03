@@ -142,6 +142,15 @@ public final class WorkoutManager: NSObject, WorkoutManagerProtocol {
     // Flag to prevent multiple completion announcements
     private var hasAnnouncedCompletion = false
 
+    /// Latches when an auto-ending workout has been ended, so the announcement
+    /// completion and the backstop timer cannot both end it.
+    private var hasCompletedAutoEnd = false
+
+    /// Upper bound on waiting for the completion announcement before ending
+    /// anyway. Longer than AudioEngine's own speech watchdog so the real
+    /// completion normally wins.
+    private static let autoEndBackstopSeconds: TimeInterval = 35
+
     /// Logged once per neutral hold, when the metronome stops holding neutral
     /// and starts directing faster/slower.
     private var hasLoggedMetronomeDirectionStart = false
@@ -1509,12 +1518,37 @@ public final class WorkoutManager: NSObject, WorkoutManagerProtocol {
 
         // Announce completion with paces (important - bypasses throttle, queues if speaking)
         let announcement = "Workout complete. Split pace \(finalSplitPace). Average pace \(avgPace)"
-        audioEngine.playImportantAlert(announcement)
 
-        // End the workout after a delay to let the announcement play
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+        // End only once the announcement has actually finished. This used to be a
+        // flat 4s timer, which truncated the message — the spoken pace form
+        // ("9 minutes 30 seconds per mile") is far longer than the "9:30" the
+        // budget was originally sized for.
+        audioEngine.playImportantAlert(announcement) { [weak self] in
+            self?.finishAutoEnd(reason: "announcement complete")
+        }
+
+        // Backstop. The engine guarantees its completion fires, but a different
+        // AudioEngineProtocol implementation might not, and a workout that never
+        // ends is a far worse failure than one that ends a little early.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.autoEndBackstopSeconds) { [weak self] in
+            self?.finishAutoEnd(reason: "backstop timer")
+        }
+    }
+
+    /// Ends an auto-ending workout exactly once.
+    ///
+    /// Both the announcement completion and the backstop timer can fire, and the
+    /// completion may arrive on any thread, so this funnels to main and latches.
+    private func finishAutoEnd(reason: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.hasCompletedAutoEnd else { return }
+            self.hasCompletedAutoEnd = true
+
+            self.debugLog.log(category: "timing", message: "Auto-end finishing", data: [
+                "reason": reason
+            ])
             do {
-                _ = try self?.endWorkout()
+                _ = try self.endWorkout()
             } catch {
                 print("WorkoutManager: Failed to auto-end workout: \(error)")
             }
@@ -1867,6 +1901,7 @@ public final class WorkoutManager: NSObject, WorkoutManagerProtocol {
         userTapTime = nil
         mileTracker.reset()
         hasAnnouncedCompletion = false
+        hasCompletedAutoEnd = false
         hasLoggedMetronomeDirectionStart = false
         lastWindowLogElapsed = -.infinity
         windowBurstLogUntilElapsed = 0
